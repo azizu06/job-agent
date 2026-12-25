@@ -29,6 +29,7 @@ import html
 import json
 import re
 import secrets
+import socketserver
 import sys
 import threading
 import urllib.parse
@@ -579,9 +580,18 @@ document.getElementById('step-form').addEventListener('submit', async ev => {
         self.json({"ok": True, "redirect": f"{apply_path(job)}/thanks"}, headers=self.cookie_header(sid))
 
 
+class _LocalHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Skip HTTPServer.server_bind's socket.getfqdn("127.0.0.1"), which stalls ~35s on macOS CI.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 def make_server(port: int, state_dir: Path) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"state": State(state_dir)})
-    return ThreadingHTTPServer(("127.0.0.1", port), handler)
+    return _LocalHTTPServer(("127.0.0.1", port), handler)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -2,7 +2,16 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  TECTONIC_VERSION: "0.17.0"
 
 jobs:
   tests:
@@ -12,24 +21,64 @@ jobs:
         include:
           - os: macos-latest
             python: "3.12"
+            tectonic_cache: ~/Library/Caches/Tectonic
           - os: ubuntu-latest
             python: "3.12"
+            tectonic_cache: ~/.cache/Tectonic
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        id: setup-python
         with:
           python-version: ${{ matrix.python }}
+      - name: Cache resume gate tools (PyMuPDF venv, tectonic)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/job-agent-venv
+            ~/.local/bin/tectonic
+          key: ci-tools-${{ runner.os }}-${{ runner.arch }}-py${{ steps.setup-python.outputs.python-version }}-tectonic-${{ env.TECTONIC_VERSION }}-v1
+      - name: Cache Tectonic TeX bundle
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.tectonic_cache }}
+          key: tectonic-bundle-${{ runner.os }}-${{ env.TECTONIC_VERSION }}-${{ hashFiles('skills/job-setup/assets/master-resume.tex', 'skills/tailor-resume/scripts/md_to_tex.py') }}
+          restore-keys: |
+            tectonic-bundle-${{ runner.os }}-${{ env.TECTONIC_VERSION }}-
       - name: Resume gate tools (PyMuPDF, tectonic)
         shell: bash
         run: |
-          python -m pip install pymupdf
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            brew install tectonic
-          else
-            curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh
-            sudo mv tectonic /usr/local/bin/
+          set -euo pipefail
+          VENV="$HOME/.cache/job-agent-venv"
+          mkdir -p "$HOME/.local/bin"
+
+          if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c "import pymupdf" 2>/dev/null; then
+            rm -rf "$VENV"
+            python -m venv "$VENV"
+            "$VENV/bin/python" -m pip install --disable-pip-version-check --no-cache-dir pymupdf
           fi
-          tectonic --version
+
+          if [ ! -x "$HOME/.local/bin/tectonic" ]; then
+            os="$(uname -s)"
+            arch="$(uname -m)"
+            case "${os}:${arch}" in
+              Linux:x86_64)  target="x86_64-unknown-linux-gnu" ;;
+              Linux:aarch64) target="aarch64-unknown-linux-musl" ;;
+              Darwin:arm64)  target="aarch64-apple-darwin" ;;
+              Darwin:x86_64) target="x86_64-apple-darwin" ;;
+              *) echo "Unsupported platform: ${os}:${arch}" >&2; exit 1 ;;
+            esac
+            curl --proto '=https' --tlsv1.2 -fsSL \
+              "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-${target}.tar.gz" \
+              | tar xz -C "$HOME/.local/bin"
+          fi
+
+          echo "$VENV/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$VENV/bin/python" -c "import pymupdf; print('PyMuPDF', pymupdf.__version__)"
+          "$HOME/.local/bin/tectonic" --version
       - name: Unit tests and deterministic e2e rig tests
-        run: python -m unittest discover -s tests -v
+        shell: bash
+        run: |
+          "$HOME/.cache/job-agent-venv/bin/python" -m unittest discover -s tests -v
