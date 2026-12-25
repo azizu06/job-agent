@@ -21,10 +21,8 @@ jobs:
         include:
           - os: macos-latest
             python: "3.12"
-            tectonic_cache: ~/Library/Caches/Tectonic
           - os: ubuntu-latest
             python: "3.12"
-            tectonic_cache: ~/.cache/Tectonic
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -39,14 +37,8 @@ jobs:
             ~/.cache/job-agent-venv
             ~/.local/bin/tectonic
           key: ci-tools-${{ runner.os }}-${{ runner.arch }}-py${{ steps.setup-python.outputs.python-version }}-tectonic-${{ env.TECTONIC_VERSION }}-v1
-      - name: Cache Tectonic TeX bundle
-        uses: actions/cache@v4
-        with:
-          path: ${{ matrix.tectonic_cache }}
-          key: tectonic-bundle-${{ runner.os }}-${{ env.TECTONIC_VERSION }}-${{ hashFiles('skills/job-setup/assets/master-resume.tex', 'skills/tailor-resume/scripts/md_to_tex.py') }}
-          restore-keys: |
-            tectonic-bundle-${{ runner.os }}-${{ env.TECTONIC_VERSION }}-
       - name: Resume gate tools (PyMuPDF, tectonic)
+        id: tools
         shell: bash
         run: |
           set -euo pipefail
@@ -78,6 +70,19 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$VENV/bin/python" -c "import pymupdf; print('PyMuPDF', pymupdf.__version__)"
           "$HOME/.local/bin/tectonic" --version
+
+          cache_dir="$("$HOME/.local/bin/tectonic" -X show user-cache-dir 2>/dev/null)"
+          if [ "$(basename "$cache_dir")" = "bundles" ]; then
+            cache_dir="$(dirname "$cache_dir")"
+          fi
+          echo "tectonic_cache_dir=$cache_dir" >> "$GITHUB_OUTPUT"
+      - name: Cache Tectonic TeX bundle
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.tools.outputs.tectonic_cache_dir }}
+          key: tectonic-bundle-${{ runner.os }}-${{ env.TECTONIC_VERSION }}-${{ hashFiles('skills/job-setup/assets/master-resume.tex', 'skills/tailor-resume/scripts/md_to_tex.py') }}
+          restore-keys: |
+            tectonic-bundle-${{ runner.os }}-${{ env.TECTONIC_VERSION }}-
       - name: Unit tests and deterministic e2e rig tests
         shell: bash
         run: |
